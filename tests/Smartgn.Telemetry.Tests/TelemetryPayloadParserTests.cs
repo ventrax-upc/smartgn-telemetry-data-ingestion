@@ -43,6 +43,18 @@ public class TelemetryPayloadParserTests
     }
 
     [Theory]
+    [InlineData("UNKNOWN", 0)]
+    [InlineData("SUCCEEDED", 1)]
+    [InlineData("FAILED", 2)]
+    public void Parse_ReportedActuationResult_PreservesDistinctValues(string result, int expected)
+    {
+        var payload = ValidPayload().Replace("\"metrics\"", $"\"autonomousActuationResult\": \"{result}\", \"metrics\"");
+        var parsed = TelemetryPayloadParser.Parse(payload);
+        Assert.True(parsed.IsSuccess);
+        Assert.Equal((double)expected, parsed.Value!.Metrics["actuationResultCode"]);
+    }
+
+    [Theory]
     [InlineData(null, "payload_required")]
     [InlineData("", "payload_required")]
     [InlineData("not-json", "invalid_json")]

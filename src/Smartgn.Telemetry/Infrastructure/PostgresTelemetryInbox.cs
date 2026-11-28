@@ -19,16 +19,26 @@ public sealed class PostgresTelemetryInbox(
     private int _unfinished;
     private int _quarantined;
 
+    private readonly object _enqueueGate = new();
+    private readonly Queue<PendingReading> _pendingEnqueues = new();
+    private bool _drainingEnqueues;
+
+    private sealed record PendingReading(TelemetryReading Reading, byte[] Fingerprint,
+        string Payload, TaskCompletionSource<IngestionOutcome> Completion);
+
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using var migration = typeof(PostgresTelemetryInbox).Assembly.GetManifestResourceStream(
-            "Smartgn.Telemetry.Infrastructure.Sql.001_processing_ledger.sql")
-            ?? throw new InvalidOperationException("Missing telemetry schema migration.");
-        using var reader = new StreamReader(migration);
         await ExecuteAsync(connection, "SELECT pg_advisory_xact_lock(391042001)", cancellationToken);
-        await ExecuteAsync(connection, await reader.ReadToEndAsync(cancellationToken), cancellationToken);
+        foreach (var name in new[] { "001_processing_ledger.sql", "002_atomic_enqueue.sql" })
+        {
+            await using var migration = typeof(PostgresTelemetryInbox).Assembly.GetManifestResourceStream(
+                $"Smartgn.Telemetry.Infrastructure.Sql.{name}")
+                ?? throw new InvalidOperationException($"Missing telemetry schema migration {name}.");
+            using var reader = new StreamReader(migration);
+            await ExecuteAsync(connection, await reader.ReadToEndAsync(cancellationToken), cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
 
         _meter.CreateObservableGauge("telemetry.pending", () => Volatile.Read(ref _unfinished));
@@ -45,39 +55,92 @@ public sealed class PostgresTelemetryInbox(
             reading.AssociationVersion,
             Metrics = reading.Metrics.OrderBy(metric => metric.Key, StringComparer.Ordinal),
         });
-        var fingerprint = SHA256.HashData(canonical);
-        var ticks = reading.MeasuredAt.UtcTicks;
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await ExecuteAsync(connection, "SELECT pg_advisory_xact_lock(hashtextextended($1, 391042002))",
-            cancellationToken, reading.DeviceId);
-
-        await using var existing = Command(connection,
-            "SELECT fingerprint FROM telemetry_processing WHERE device_id = $1 AND event_id = $2",
-            reading.DeviceId, reading.EventId);
-        if (await existing.ExecuteScalarAsync(cancellationToken) is byte[] previous)
+        cancellationToken.ThrowIfCancellationRequested();
+        var completion = new TaskCompletionSource<IngestionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new PendingReading(reading, SHA256.HashData(canonical), JsonSerializer.Serialize(reading), completion);
+        lock (_enqueueGate)
         {
-            return previous.AsSpan().SequenceEqual(fingerprint)
-                ? IngestionOutcome.Duplicate
-                : IngestionOutcome.Conflict;
+            if (_pendingEnqueues.Count >= 1024) return IngestionOutcome.StoreUnavailable;
+            _pendingEnqueues.Enqueue(pending);
+            if (!_drainingEnqueues)
+            {
+                _drainingEnqueues = true;
+                _ = Task.Run(DrainEnqueuesAsync);
+            }
         }
 
-        var reserved = await ExecuteAsync(connection,
-            "UPDATE telemetry_capacity SET unfinished = unfinished + 1 WHERE unfinished < $1",
-            cancellationToken, settings.Capacity);
-        if (reserved == 0)
-        {
-            return IngestionOutcome.StoreUnavailable;
-        }
+        // A cancelled caller can replay. Successful acknowledgements require a committed batch.
+        return await completion.Task.WaitAsync(cancellationToken);
+    }
 
-        await ExecuteAsync(connection, """
-            INSERT INTO telemetry_processing(device_id, event_id, measured_ticks, point_slot, fingerprint, payload)
-            VALUES ($1, $2, $3, COALESCE((SELECT max(point_slot) + 1 FROM telemetry_processing
-                WHERE device_id = $1 AND measured_ticks = $3), 0), $4, CAST($5 AS jsonb))
-            """, cancellationToken, reading.DeviceId, reading.EventId, ticks, fingerprint,
-            JsonSerializer.Serialize(reading));
-        await transaction.CommitAsync(cancellationToken);
-        return IngestionOutcome.Accepted;
+    private async Task DrainEnqueuesAsync()
+    {
+        while (true)
+        {
+            await Task.Delay(2);
+            List<PendingReading> pending = new(64);
+            lock (_enqueueGate)
+            {
+                while (pending.Count < 64 && _pendingEnqueues.TryDequeue(out var reading))
+                {
+                    pending.Add(reading);
+                }
+
+                if (pending.Count == 0)
+                {
+                    _drainingEnqueues = false;
+                    return;
+                }
+            }
+
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var ct = timeout.Token;
+                await using var connection = await database.OpenConnectionAsync(ct);
+                await using var transaction = await connection.BeginTransactionAsync(ct);
+                await using var batch = new NpgsqlBatch(connection, transaction);
+                foreach (var item in pending)
+                {
+                    var command = new NpgsqlBatchCommand(
+                        "SELECT telemetry_enqueue($1, $2, $3, $4, CAST($5 AS jsonb), $6)");
+                    foreach (var value in new object[] { item.Reading.DeviceId, item.Reading.EventId,
+                        item.Reading.MeasuredAt.UtcTicks, item.Fingerprint, item.Payload, settings.Capacity })
+                    {
+                        command.Parameters.Add(new NpgsqlParameter { Value = value });
+                    }
+                    batch.BatchCommands.Add(command);
+                }
+
+                var outcomes = new List<IngestionOutcome>(pending.Count);
+                await using (var reader = await batch.ExecuteReaderAsync(ct))
+                {
+                    do
+                    {
+                        if (!await reader.ReadAsync(ct)) throw new InvalidOperationException("Missing enqueue result.");
+                        outcomes.Add(reader.GetString(0) switch
+                        {
+                            "accepted" => IngestionOutcome.Accepted,
+                            "duplicate" => IngestionOutcome.Duplicate,
+                            "conflict" => IngestionOutcome.Conflict,
+                            "full" => IngestionOutcome.StoreUnavailable,
+                            var value => throw new InvalidOperationException($"Unexpected telemetry enqueue outcome: {value}."),
+                        });
+                    }
+                    while (await reader.NextResultAsync(ct));
+                }
+                if (outcomes.Count != pending.Count) throw new InvalidOperationException("Incomplete enqueue batch.");
+                await transaction.CommitAsync(ct);
+                for (var index = 0; index < pending.Count; index++)
+                {
+                    pending[index].Completion.TrySetResult(outcomes[index]);
+                }
+            }
+            catch (Exception failure)
+            {
+                foreach (var item in pending) item.Completion.TrySetException(failure);
+            }
+        }
     }
 
     public async Task<bool> ProcessNextAsync(
