@@ -25,9 +25,12 @@ Topic `smartgn/devices/{deviceId}/telemetry`, MQTT 5, QoS 1. The topic device mu
 | `sequenceNumber` | Required integer ≥ 0 |
 | `measuredAt` | Required RFC 3339 timestamp; more than 5 s in the future is rejected |
 | `associationVersion` | Optional integer ≥ 0, defaults to 0 |
+| `autonomousActuationResult` | Optional. One of `SUCCEEDED`, `FAILED` or `UNKNOWN`. Omission or null means no result was reported. |
 | `metrics` | Required non-empty object; names `^[a-zA-Z][a-zA-Z0-9_]{0,31}$`, finite numbers only |
 
-Stable rejection codes (logs and tests): `payload_required`, `invalid_json`, `schema_version_required`, `unsupported_schema_version`, `deviceId_required`/`deviceId_invalid`, `eventId_required`/`eventId_invalid`, `sequence_number_invalid`, `measured_at_invalid`, `association_version_invalid`, `metrics_required`, `metric_name_invalid`, `metric_value_invalid`, plus pipeline codes `measured_at_in_future`, `identifier_invalid`, `device_unknown`, `device_forbidden`, `service_token_rejected`, `installation_unavailable`, `installation_timeout`, `duplicate_event_id`, `store_unavailable`.
+Stable rejection codes (logs and tests): `payload_required`, `invalid_json`, `schema_version_required`, `unsupported_schema_version`, `deviceId_required`/`deviceId_invalid`, `eventId_required`/`eventId_invalid`, `sequence_number_invalid`, `measured_at_invalid`, `association_version_invalid`, `metrics_required`, `metric_name_invalid`, `metric_value_invalid`, `actuation_result_invalid`, plus pipeline codes `measured_at_in_future`, `identifier_invalid`, `device_unknown`, `device_forbidden`, `service_token_rejected`, `installation_unavailable`, `installation_timeout`, `duplicate_event_id`, `store_unavailable`.
+
+Devices can send `leakDetected`, `observedValveOpen` and `autonomousActuationReported` in `metrics`, using 0 for false and 1 for true. `valveOpen` remains a legacy alias for the observed state. These readings are independent. Valve position alone does not indicate whether a leak is present or whether an actuation succeeded.
 
 ## Outbound: Installation authorization
 
@@ -42,7 +45,7 @@ Stable rejection codes (logs and tests): `payload_required`, `invalid_json`, `sc
 
 ## Outbound: Alerting event sink
 
-`POST {ALERTING_EVENTS_SINK_URL}` with an Alerting `TelemetryEventResource` JSON body (camelCase): `deviceId`, `eventId`, `propertyId`, `supplyPointId`, `accountId`, `measuredAt`, `receivedAt`, and available `consumptionM3`, `pressureKpa`, `gasPresence` and `valveOpen` metrics. The account and property identifiers come from the confirmed versioned association ledger. The shared `INTERNAL_SERVICE_TOKEN` is sent as a bearer credential. The default path is `/internal/v1/telemetry-events`. A durable PostgreSQL outbox delivers the event after the InfluxDB write. The receiver deduplicates by device and event.
+`POST {ALERTING_EVENTS_SINK_URL}` with an Alerting `TelemetryEventResource` JSON body (camelCase): `deviceId`, `eventId`, `propertyId`, `supplyPointId`, `accountId`, `measuredAt`, `receivedAt`, and available `consumptionM3`, `pressureKpa`, `gasPresence` and `valveOpen` metrics. The sink also receives optional `leakDetected`, `autonomousActuationReported` and `autonomousActuationResult` fields. Alerting persists them with the observed state and original measurement timestamp in the idempotent event receipt. The account and property identifiers come from the confirmed versioned association ledger. The shared `INTERNAL_SERVICE_TOKEN` is sent as a bearer credential. The default path is `/internal/v1/telemetry-events`. A durable PostgreSQL outbox delivers the event after the InfluxDB write. The receiver deduplicates by device and event.
 
 ## Inbound private HTTP contracts
 

@@ -92,7 +92,16 @@ public sealed class AlertingEventPublisher(
             Metric(metrics, "totalVolumeM3", "consumptionM3", "volumeM3"),
             Metric(metrics, "pressureKpa", "pressureKPa"),
             BooleanMetric(metrics, "gasDetected", "gasPresence"),
-            BooleanMetric(metrics, "valveOpen"));
+            BooleanMetric(metrics, "observedValveOpen", "valveOpen"),
+            BooleanMetric(metrics, "leakDetected"),
+            BooleanMetric(metrics, "autonomousActuationReported"),
+            Metric(metrics, "actuationResultCode") switch
+            {
+                0 => "UNKNOWN",
+                1 => "SUCCEEDED",
+                2 => "FAILED",
+                _ => null,
+            });
     }
 
     private static double? Metric(IReadOnlyDictionary<string, double> metrics, params string[] names)
@@ -122,5 +131,8 @@ public sealed class AlertingEventPublisher(
         double? ConsumptionM3,
         double? PressureKpa,
         bool? GasPresence,
-        bool? ValveOpen);
+        bool? ValveOpen,
+        bool? LeakDetected,
+        bool? AutonomousActuationReported,
+        string? AutonomousActuationResult);
 }

@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using MQTTnet;
 using MQTTnet.Client;
 using MQTTnet.Formatter;
@@ -33,6 +34,9 @@ public sealed class MqttConnectionManager : IDisposable
     private readonly CancellationTokenSource _stopping = new();
     private TaskCompletionSource _disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _runner;
+    private const ushort ReceiveMaximum = 128;
+    private const int ReceiverWorkers = 32;
+    private volatile Channel<MqttApplicationMessageReceivedEventArgs>[]? _received;
 
     public MqttConnectionManager(MqttSettings settings, ILogger<MqttConnectionManager> logger)
     {
@@ -102,9 +106,19 @@ public sealed class MqttConnectionManager : IDisposable
         var attempt = 0;
         while (!cancellationToken.IsCancellationRequested)
         {
+            using var receiveLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            // Preserve broker delivery order within each device topic while batching across devices.
+            var received = Enumerable.Range(0, ReceiverWorkers)
+                .Select(_ => Channel.CreateBounded<MqttApplicationMessageReceivedEventArgs>(ReceiveMaximum))
+                .ToArray();
+            var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _disconnected = disconnected;
+            _received = received;
+            var workers = received
+                .Select(channel => ReceiveAsync(channel.Reader, disconnected, receiveLifetime.Token))
+                .ToArray();
             try
             {
-                _disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var connected = await _client.ConnectAsync(BuildOptions(), cancellationToken);
                 if (!connected.IsSessionPresent)
                 {
@@ -115,7 +129,7 @@ public sealed class MqttConnectionManager : IDisposable
 
                 if (_client.IsConnected)
                 {
-                    await _disconnected.Task.WaitAsync(cancellationToken);
+                    await disconnected.Task.WaitAsync(cancellationToken);
                     if (_client.IsConnected)
                     {
                         await _client.DisconnectAsync();
@@ -129,6 +143,16 @@ public sealed class MqttConnectionManager : IDisposable
             catch (Exception exception)
             {
                 _logger.LogWarning(exception, "MQTT connection cycle failed");
+            }
+            finally
+            {
+                _received = null;
+                receiveLifetime.Cancel();
+                foreach (var channel in received)
+                {
+                    channel.Writer.TryComplete();
+                }
+                await Task.WhenAll(workers);
             }
 
             if (cancellationToken.IsCancellationRequested)
@@ -171,7 +195,7 @@ public sealed class MqttConnectionManager : IDisposable
             .WithProtocolVersion(MqttProtocolVersion.V500)
             .WithCleanSession(false)
             .WithSessionExpiryInterval(_settings.SessionExpirySeconds)
-            .WithReceiveMaximum(16);
+            .WithReceiveMaximum(ReceiveMaximum);
 
         var uri = new Uri(_settings.Url);
         var useTls = uri.Scheme is "ssl" or "tls" or "mqtts";
@@ -194,20 +218,45 @@ public sealed class MqttConnectionManager : IDisposable
         return builder.Build();
     }
 
-    private async Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs args)
+    private Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs args)
     {
         args.AutoAcknowledge = false;
+        var receivers = _received;
+        var partition = (uint)StringComparer.Ordinal.GetHashCode(args.ApplicationMessage.Topic) % ReceiverWorkers;
+        if (receivers != null && !receivers[partition].Writer.TryWrite(args))
+        {
+            _disconnected.TrySetResult();
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task ReceiveAsync(ChannelReader<MqttApplicationMessageReceivedEventArgs> reader,
+        TaskCompletionSource disconnected, CancellationToken cancellationToken)
+    {
         try
         {
-            var handler = MessageReceived ?? throw new InvalidOperationException("MQTT consumer is unavailable.");
-            await handler(args.ApplicationMessage.Topic, args.ApplicationMessage.PayloadSegment.ToArray(), _stopping.Token);
-            await args.AcknowledgeAsync(_stopping.Token);
+            await foreach (var args in reader.ReadAllAsync(cancellationToken))
+            {
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var handler = MessageReceived ?? throw new InvalidOperationException("MQTT consumer is unavailable.");
+                    await handler(args.ApplicationMessage.Topic, args.ApplicationMessage.PayloadSegment.ToArray(), cancellationToken);
+                    await args.AcknowledgeAsync(cancellationToken);
+                }
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogWarning(exception,
+                        "Telemetry processing interrupted on {Topic}; reconnecting without PUBACK",
+                        args.ApplicationMessage.Topic);
+                    disconnected.TrySetResult();
+                    return;
+                }
+            }
         }
-        catch (Exception exception) when (!_stopping.IsCancellationRequested)
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(exception, "Telemetry processing interrupted on {Topic}; reconnecting without PUBACK",
-                args.ApplicationMessage.Topic);
-            _disconnected.TrySetResult();
+            // Unacknowledged packets remain in the broker session for replay.
         }
     }
 

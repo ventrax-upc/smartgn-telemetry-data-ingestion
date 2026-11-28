@@ -23,7 +23,7 @@ public static partial class TelemetryPayloadParser
     private static readonly HashSet<string> ReservedMetrics = new(StringComparer.Ordinal)
     {
         "deviceId", "eventId", "pointSlot", "freshness", "receivedAtUnixMs", "sequenceNumber",
-        "associationVersion", "result", "table",
+        "associationVersion", "result", "table", "actuationResultCode",
     };
 
     public static TelemetryParseResult Parse(string json)
@@ -123,12 +123,36 @@ public static partial class TelemetryPayloadParser
                     return TelemetryParseResult.Fail("metric_value_invalid");
                 }
 
+                if ((property.Name is "leakDetected" or "observedValveOpen" or "autonomousActuationReported")
+                    && value is not (0 or 1))
+                {
+                    return TelemetryParseResult.Fail("metric_value_invalid");
+                }
+
                 values[property.Name] = value;
             }
 
             if (values.Count == 0)
             {
                 return TelemetryParseResult.Fail("metrics_required");
+            }
+
+            if (root.TryGetProperty("autonomousActuationResult", out var result) &&
+                result.ValueKind != JsonValueKind.Null)
+            {
+                var code = result.ValueKind == JsonValueKind.String ? result.GetString() switch
+                {
+                    "UNKNOWN" => 0,
+                    "SUCCEEDED" => 1,
+                    "FAILED" => 2,
+                    _ => -1,
+                } : -1;
+                if (code < 0)
+                {
+                    return TelemetryParseResult.Fail("actuation_result_invalid");
+                }
+
+                values["actuationResultCode"] = code;
             }
 
             return TelemetryParseResult.Ok(new TelemetryEvent(
