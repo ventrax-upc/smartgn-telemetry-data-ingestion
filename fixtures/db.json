@@ -17,6 +17,7 @@
           "metrics": {
             "totalVolumeM3": 18.7,
             "pressureKpa": 0.22,
+            "flowM3PerHour": 0.32,
             "gasDetected": 0,
             "valveOpen": 0
           }
@@ -39,6 +40,7 @@
         "metrics": {
           "totalVolumeM3": 18.8,
           "pressureKpa": 0.22,
+          "flowM3PerHour": 0.32,
           "gasDetected": 0,
           "valveOpen": 0
         }

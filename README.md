@@ -24,6 +24,10 @@ Run `./scripts/start-integrated.ps1` from the sibling `smartgn-api-gateway` repo
 | OpenAPI | [JSON](http://localhost:8085/v3/api-docs) |
 | Health | [Open](http://localhost:8085/ready) |
 
+A device can report instantaneous gas flow as the optional numeric metric
+`metrics.flowM3PerHour`, in cubic metres per hour. Zero is a valid measurement.
+Monitoring displays an unavailable value when the reading omits this metric.
+
 ## Configuration
 
 Standalone settings use the variables in `.env.example`. Copy it to an ignored `.env` when the local startup script requires it. Integrated credentials and generated files are stored under `.local` in the Gateway repository.
