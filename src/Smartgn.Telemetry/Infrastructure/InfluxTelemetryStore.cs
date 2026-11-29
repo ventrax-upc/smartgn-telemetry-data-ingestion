@@ -79,6 +79,8 @@ public sealed class InfluxTelemetryStore : ITelemetryStore, IDisposable
         CancellationToken cancellationToken = default)
     {
         var devices = TelemetryQueryService.ValidDevices(deviceIds);
+        var oldest = DateTimeOffset.UtcNow - TelemetryRules.RetentionDetail;
+        if (from < oldest) from = oldest;
         if (devices.Length == 0 || from >= to)
         {
             return [];

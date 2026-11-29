@@ -30,7 +30,7 @@ Topic `smartgn/devices/{deviceId}/telemetry`, MQTT 5, QoS 1. The topic device mu
 
 Stable rejection codes (logs and tests): `payload_required`, `invalid_json`, `schema_version_required`, `unsupported_schema_version`, `deviceId_required`/`deviceId_invalid`, `eventId_required`/`eventId_invalid`, `sequence_number_invalid`, `measured_at_invalid`, `association_version_invalid`, `metrics_required`, `metric_name_invalid`, `metric_value_invalid`, `actuation_result_invalid`, plus pipeline codes `measured_at_in_future`, `identifier_invalid`, `device_unknown`, `device_forbidden`, `service_token_rejected`, `installation_unavailable`, `installation_timeout`, `duplicate_event_id`, `store_unavailable`.
 
-Devices can send `leakDetected`, `observedValveOpen` and `autonomousActuationReported` in `metrics`, using 0 for false and 1 for true. `valveOpen` remains a legacy alias for the observed state. These readings are independent. Valve position alone does not indicate whether a leak is present or whether an actuation succeeded.
+Devices can send `leakDetected`, `observedValveOpen` and `autonomousActuationReported` in `metrics`, using 0 for false and 1 for true. `valveOpen` is an accepted alias for the observed state. These readings are independent. Valve position alone does not indicate whether a leak is present or whether an actuation succeeded.
 
 ## Outbound: Installation authorization
 

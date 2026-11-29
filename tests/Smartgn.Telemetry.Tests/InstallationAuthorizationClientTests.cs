@@ -55,4 +55,28 @@ public class InstallationAuthorizationClientTests
         Assert.False(result.IsAuthorized);
         Assert.Equal("installation_contract_invalid", result.Reason);
     }
+
+    [Fact]
+    public async Task ReadAssociationAsync_RecoversTheRequestedClosedVersionWithoutAuthorizingPublication()
+    {
+        var handler = new ResponseHandler(HttpStatusCode.OK,
+            """
+            {"deviceId":"device-1","associationVersion":4,"authorized":false,
+             "association":{"deviceId":"device-1","version":3,"accountId":"owner","propertyId":"property",
+               "pointId":"point","validFrom":"2026-01-01T00:00:00Z","validTo":"2026-08-01T00:00:00Z","confirmed":true}}
+            """);
+        var client = new InstallationAuthorizationClient(new HttpClient(handler)
+        {
+            BaseAddress = new Uri("http://installation"),
+        });
+
+        var interval = await client.ReadAssociationAsync("device-1", 3, CancellationToken.None);
+        Assert.NotNull(interval);
+        Assert.Equal(3, interval.Version);
+        Assert.Equal("owner", interval.AccountId);
+        Assert.NotNull(interval.ValidTo);
+        Assert.False((await client.AuthorizeAsync("device-1", 3)).IsAuthorized);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.ReadAssociationAsync("device-1", 2, CancellationToken.None));
+    }
 }

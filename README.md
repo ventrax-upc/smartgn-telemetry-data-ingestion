@@ -8,7 +8,7 @@ Authorizes, validates and deduplicates device readings received over MQTT. Store
 
 ## Run locally
 
-The [integrated startup guide](https://github.com/ventrax-upc/smartgn-api-gateway/blob/develop/README.md#start-all-13-repositories-locally) covers all 13 repositories. The commands below describe this component.
+The [integrated startup guide](https://github.com/ventrax-upc/smartgn-api-gateway/blob/main/README.md#start-all-13-repositories-locally) covers all 13 repositories. The commands below describe this component.
 
 Requirements are Docker Desktop with the Linux engine and PowerShell 7. Keep the SmartGN repositories as siblings for the integrated stack.
 

@@ -113,12 +113,22 @@ public sealed class InfluxDeviceAssociationStore : IDeviceAssociationStore, IDis
 
         var pointFilter = string.Join(" or ", ids.Select(id =>
             $"r[\"pointId\"] == \"{Escape(id)}\""));
+        return await ReadAssociationsAsync(
+            $"|> filter(fn: (r) => exists r.pointId and ({pointFilter}))", cancellationToken);
+    }
+
+    public Task<IReadOnlyList<DeviceAssociation>> GetLegacyAssociationsAsync(CancellationToken cancellationToken) =>
+        ReadAssociationsAsync(string.Empty, cancellationToken);
+
+    private async Task<IReadOnlyList<DeviceAssociation>> ReadAssociationsAsync(
+        string pointFilter, CancellationToken cancellationToken)
+    {
         var flux = $"""
             from(bucket: "{Escape(_settings.Bucket)}")
               |> range(start: 0)
               |> filter(fn: (r) => r["_measurement"] == "{Escape(_settings.AssociationMeasurement)}")
               |> pivot(rowKey: ["_time", "deviceId", "version"], columnKey: ["_field"], valueColumn: "_value")
-              |> filter(fn: (r) => exists r.pointId and ({pointFilter}))
+              {pointFilter}
             """;
 
         var tables = await _client.GetQueryApi().QueryAsync(flux, _settings.Org, cancellationToken);

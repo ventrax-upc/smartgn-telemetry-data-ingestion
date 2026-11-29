@@ -31,7 +31,7 @@ public sealed class PostgresTelemetryInbox(
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await ExecuteAsync(connection, "SELECT pg_advisory_xact_lock(391042001)", cancellationToken);
-        foreach (var name in new[] { "001_processing_ledger.sql", "002_atomic_enqueue.sql" })
+        foreach (var name in new[] { "001_processing_ledger.sql", "002_atomic_enqueue.sql", "003_consumption_history.sql" })
         {
             await using var migration = typeof(PostgresTelemetryInbox).Assembly.GetManifestResourceStream(
                 $"Smartgn.Telemetry.Infrastructure.Sql.{name}")
@@ -209,6 +209,15 @@ public sealed class PostgresTelemetryInbox(
         }
 
         var finished = stage == "alerting";
+        if (stage == "influx" && reading.Metrics.TryGetValue("totalVolumeM3", out var counter)
+            && double.IsFinite(counter) && counter >= 0 && counter < (double)decimal.MaxValue)
+        {
+            var now = DateTimeOffset.UtcNow;
+            await ExecuteAsync(connection, "SELECT telemetry_record_counter($1, $2, $3, $4, $5, $6, $7, $8)",
+                cancellationToken, reading.DeviceId, reading.AssociationVersion, reading.MeasuredAt.UtcTicks,
+                reading.SequenceNumber, reading.PointSlot, (decimal)counter,
+                (now - TelemetryRules.RetentionDetail).UtcTicks, now.UtcDateTime.AddMonths(-12).Date.Ticks);
+        }
         if (finished)
         {
             await ExecuteAsync(connection, "UPDATE telemetry_capacity SET unfinished = unfinished - 1",

@@ -1,4 +1,3 @@
-# Source: Ventrax AV4 report. Acceptance specification; execution is verified separately.
 Feature: Telemetry ingestion and device validation
 
   Scenario: Store an authorized telemetry reading
@@ -16,3 +15,21 @@ Feature: Telemetry ingestion and device validation
     Given a device does not have a valid association
     When the device publishes telemetry
     Then the event is rejected without storing a reading
+
+  Scenario: Recover telemetry after a persistence failure
+    Given an authorized telemetry event is durably registered
+    When InfluxDB becomes temporarily unavailable
+    Then the event remains pending for processing
+    And the reading is persisted after service recovery
+
+  Scenario: Recover pending events after a service restart
+    Given telemetry events remain pending in PostgreSQL
+    When Telemetry & Data Ingestion restarts
+    Then processing resumes from the stored stage
+    And no duplicate logical readings are created
+
+  Scenario: Recover delivery to Alerting
+    Given a valid telemetry reading has been persisted
+    When Alerting becomes temporarily unavailable
+    Then the normalized event remains pending
+    And delivery is retried after service recovery
