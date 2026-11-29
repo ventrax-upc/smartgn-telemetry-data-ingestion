@@ -85,10 +85,13 @@ builder.Services.AddSingleton(integrationSettings);
 
 builder.Services.AddSingleton<ITelemetryStore>(_ =>
     new InfluxTelemetryStore(influxSettings, _.GetRequiredService<ILogger<InfluxTelemetryStore>>()));
-builder.Services.AddSingleton<IDeviceAssociationStore>(_ =>
+builder.Services.AddSingleton<InfluxDeviceAssociationStore>(_ =>
     new InfluxDeviceAssociationStore(influxSettings, _.GetRequiredService<ILogger<InfluxDeviceAssociationStore>>()));
+builder.Services.AddSingleton<PostgresDeviceAssociationStore>();
+builder.Services.AddSingleton<IDeviceAssociationStore>(services => services.GetRequiredService<PostgresDeviceAssociationStore>());
+builder.Services.AddSingleton<PostgresConsumptionHistory>();
 
-builder.Services.AddSingleton<IDeviceAuthorizationClient>(_ =>
+builder.Services.AddSingleton<InstallationAuthorizationClient>(_ =>
 {
     var httpClient = new HttpClient
     {
@@ -103,6 +106,7 @@ builder.Services.AddSingleton<IDeviceAuthorizationClient>(_ =>
 
     return new InstallationAuthorizationClient(httpClient);
 });
+builder.Services.AddSingleton<IDeviceAuthorizationClient>(services => services.GetRequiredService<InstallationAuthorizationClient>());
 
 builder.Services.AddSingleton(_ =>
     new CircuitBreaker(

@@ -1,5 +1,6 @@
 using System.Net;
 using Smartgn.Telemetry.Application;
+using Smartgn.Telemetry.Domain;
 
 namespace Smartgn.Telemetry.Infrastructure;
 
@@ -20,7 +21,7 @@ public sealed class InstallationAuthorizationClient(HttpClient httpClient) : IDe
         try
         {
             using var response = await httpClient.GetAsync(
-                $"/internal/v1/devices/{Uri.EscapeDataString(deviceId)}/authorization?associationVersion={associationVersion}",
+                AuthorizationPath(deviceId, associationVersion),
                 cancellationToken);
 
             if (response.StatusCode is HttpStatusCode.Forbidden)
@@ -65,5 +66,24 @@ public sealed class InstallationAuthorizationClient(HttpClient httpClient) : IDe
         }
     }
 
-    private sealed record AuthorizationResponse(string DeviceId, long AssociationVersion, bool Authorized);
+    public async Task<DeviceAssociation?> ReadAssociationAsync(
+        string deviceId, long version, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.GetAsync(AuthorizationPath(deviceId, version), cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        var record = await response.Content.ReadFromJsonAsync<AuthorizationResponse>(cancellationToken);
+        if (record?.DeviceId != deviceId)
+            throw new InvalidOperationException("Installation returned an unexpected device identity.");
+        if (record.Association is { } association &&
+            (association.DeviceId != deviceId || association.Version != version))
+            throw new InvalidOperationException("Installation returned an unexpected association version.");
+        return record.Association;
+    }
+
+    private static string AuthorizationPath(string deviceId, long version) =>
+        $"/internal/v1/devices/{Uri.EscapeDataString(deviceId)}/authorization?associationVersion={version}";
+
+    private sealed record AuthorizationResponse(
+        string DeviceId, long AssociationVersion, bool Authorized, DeviceAssociation? Association);
 }

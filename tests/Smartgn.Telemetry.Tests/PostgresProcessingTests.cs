@@ -11,6 +11,91 @@ public class PostgresProcessingTests
 {
     [PostgresFact]
     [Trait("Category", "PostgreSQL")]
+    public async Task SummariesRetainCounterResetsAndKeepOwnershipVersionsIsolated()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("TELEMETRY_TEST_DB")!;
+        await using var server = NpgsqlDataSource.Create(connectionString);
+        var schema = $"telemetry_history_{Guid.NewGuid():N}";
+        await ExecuteAsync(server, $"CREATE SCHEMA {schema}");
+        try
+        {
+            var options = new NpgsqlConnectionStringBuilder(connectionString) { SearchPath = schema };
+            await using var database = NpgsqlDataSource.Create(options.ConnectionString);
+            using var services = new ServiceCollection().AddMetrics().BuildServiceProvider();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var ct = timeout.Token;
+            var inbox = new PostgresTelemetryInbox(database, new(100, 3, 1, 1),
+                services.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>(),
+                NullLogger<PostgresTelemetryInbox>.Instance);
+            await inbox.InitializeAsync(ct);
+            var now = DateTimeOffset.UtcNow;
+            var archived = new DateTimeOffset(now.UtcDateTime.Date.AddDays(-45), TimeSpan.Zero);
+            using var legacy = new InfluxDeviceAssociationStore(new() { Token = "unused-test-token" },
+                NullLogger<InfluxDeviceAssociationStore>.Instance);
+            var associations = new PostgresDeviceAssociationStore(database, legacy);
+            var history = new PostgresConsumptionHistory(database, associations, new HistoryClock(now));
+            await ExecuteAsync(database, $"UPDATE telemetry_history_start SET start_ticks = {archived.UtcTicks}");
+            await ExecuteAsync(database, "INSERT INTO telemetry_association_import DEFAULT VALUES");
+            await associations.SaveAsync(new("meter", 1, "owner", "property", "point", archived, archived.AddDays(1)), ct);
+            await associations.SaveAsync(new("meter", 2, "different-owner", "property", "point", archived.AddDays(1), null), ct);
+
+            async Task Record(long version, int sequence, DateTimeOffset at, double counter)
+            {
+                var reading = new TelemetryReading("meter", $"sample-{sequence}", sequence, at, now,
+                    new Dictionary<string, double> { ["totalVolumeM3"] = counter }, TelemetryFreshness.Delayed, version);
+                Assert.Equal(IngestionOutcome.Accepted, await inbox.EnqueueAsync(reading, ct));
+                Assert.True(await inbox.ProcessNextAsync("influx", (_, _) => Task.CompletedTask, ct));
+                Assert.True(await inbox.ProcessNextAsync("alerting", (_, _) => Task.CompletedTask, ct));
+                Assert.Equal(IngestionOutcome.Duplicate, await inbox.EnqueueAsync(reading, ct));
+            }
+
+            await Record(1, 1, archived.AddMinutes(10), 10);
+            await Record(1, 2, archived.AddMinutes(20), 15);
+            await Record(1, 3, archived.AddMinutes(70), 2);
+            await Record(1, 5, archived.AddMinutes(90), 8);
+            await Record(1, 4, archived.AddMinutes(80), 4);
+            await Record(2, 6, archived.AddDays(1).AddMinutes(10), 100);
+            await Record(2, 7, archived.AddDays(1).AddMinutes(20), 109);
+
+            var result = await history.QueryAsync("owner", ["point"], archived, archived.AddDays(2), ct);
+            var owned = Assert.Single(result.Meters);
+            Assert.Equal(11m, owned.VolumeM3);
+            Assert.Equal(5, owned.SampleCount);
+            Assert.True(owned.Complete);
+            var other = await history.QueryAsync("different-owner", ["point"], archived, archived.AddDays(2), ct);
+            Assert.Equal(9m, Assert.Single(other.Meters).VolumeM3);
+            Assert.Empty((await history.QueryAsync("stranger", ["point"], archived, archived.AddDays(2), ct)).Meters);
+            var partial = await history.QueryAsync("owner", ["point"], archived.AddMinutes(15), archived.AddDays(1), ct);
+            Assert.False(Assert.Single(partial.Meters).Complete);
+
+            var recent = new DateTimeOffset(now.UtcDateTime.Date.AddDays(-1), TimeSpan.Zero);
+            await Record(2, 8, recent.AddMinutes(10), 200);
+            await Record(2, 10, recent.AddMinutes(30), 215);
+            await Record(2, 9, recent.AddMinutes(20), 4);
+            var recentResult = await history.QueryAsync("different-owner", ["point"], recent, recent.AddDays(1), ct);
+            Assert.Equal(211m, Assert.Single(recentResult.Meters).VolumeM3);
+            await history.ExpireAsync(now.AddDays(31), ct);
+            await using var count = database.CreateCommand("SELECT count(*) FROM telemetry_counter_sample");
+            Assert.Equal(0L, await count.ExecuteScalarAsync(ct));
+            var retained = await history.QueryAsync("different-owner", ["point"], recent, recent.AddDays(1), ct);
+            Assert.Equal(211m, Assert.Single(retained.Meters).VolumeM3);
+
+            await history.ExpireAsync(now.AddMonths(13), ct);
+            Assert.Empty((await history.QueryAsync("owner", ["point"], archived, archived.AddDays(2), ct)).Meters);
+        }
+        finally
+        {
+            await ExecuteAsync(server, $"DROP SCHEMA {schema} CASCADE");
+        }
+    }
+
+    private sealed class HistoryClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    [PostgresFact]
+    [Trait("Category", "PostgreSQL")]
     public async Task ConcurrentReplayAndStageRecoveryPreservePendingReadings()
     {
         var connectionString = Environment.GetEnvironmentVariable("TELEMETRY_TEST_DB")!;

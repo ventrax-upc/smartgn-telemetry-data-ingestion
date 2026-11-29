@@ -12,6 +12,7 @@ service TelemetryQueryService {
   rpc GetReadingsBatch (ReadingsBatchRequest) returns (ReadingsBatchResponse);
   // Latest stored reading per requested device.
   rpc GetLatestReadings (LatestReadingsRequest) returns (LatestReadingsResponse);
+  rpc GetConsumptionHistory (ConsumptionHistoryRequest) returns (ConsumptionHistoryResponse);
 }
 
 message ReadingsBatchRequest {
@@ -50,4 +51,23 @@ message ReadingsBatchResponse {
 
 message LatestReadingsResponse {
   repeated Reading readings = 1;
+}
+
+message ConsumptionHistoryRequest {
+  repeated string supply_point_ids = 1;
+  string account_id = 2;
+  int64 from_unix_ms = 3;
+  int64 to_unix_ms = 4;
+}
+
+message ConsumptionHistoryResponse {
+  int64 available_from_unix_ms = 1;
+  repeated MeterConsumptionHistory meters = 2;
+}
+
+message MeterConsumptionHistory {
+  string supply_point_id = 1;
+  string volume_m3 = 2;
+  int64 sample_count = 3;
+  bool complete = 4;
 }
